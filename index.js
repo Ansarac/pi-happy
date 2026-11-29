@@ -18554,7 +18554,7 @@ var require_stream = __commonJS({
       };
       duplex._final = function(callback) {
         if (ws.readyState === ws.CONNECTING) {
-          ws.once("open", function open() {
+          ws.once("open", function open2() {
             duplex._final(callback);
           });
           return;
@@ -18575,7 +18575,7 @@ var require_stream = __commonJS({
       };
       duplex._write = function(chunk, encoding, callback) {
         if (ws.readyState === ws.CONNECTING) {
-          ws.once("open", function open() {
+          ws.once("open", function open2() {
             duplex._write(chunk, encoding, callback);
           });
           return;
@@ -19095,12 +19095,12 @@ var require_proxy_from_env = __commonJS({
 });
 
 // extensions/index.ts
-import { randomUUID as randomUUID3 } from "node:crypto";
+import { randomUUID as randomUUID4 } from "node:crypto";
 
 // package.json
 var package_default = {
   name: "pi-happy",
-  version: "0.3.0",
+  version: "0.4.0",
   private: true,
   description: "Pi extension package for syncing pi sessions with Happy",
   type: "module",
@@ -19304,6 +19304,19 @@ function libsodiumEncryptForPublicKey(data, recipientPublicKey) {
   result.set(nonce, 32);
   result.set(encrypted, 56);
   return result;
+}
+function deriveBlobKey(encryptionKey, variant) {
+  return deriveKey(encryptionKey, "Happy Blobs", variant === "dataKey" ? ["session"] : ["master"]);
+}
+function decryptBlob(bundle, key) {
+  if (bundle.length < import_tweetnacl.default.secretbox.nonceLength + import_tweetnacl.default.secretbox.overheadLength) {
+    return null;
+  }
+  const nonce = bundle.slice(0, import_tweetnacl.default.secretbox.nonceLength);
+  const ciphertext = bundle.slice(import_tweetnacl.default.secretbox.nonceLength);
+  const keyStandalone = key.byteOffset === 0 && key.buffer.byteLength === key.length ? key : key.slice();
+  const decrypted = import_tweetnacl.default.secretbox.open(ciphertext, nonce, keyStandalone);
+  return decrypted ? new Uint8Array(decrypted) : null;
 }
 
 // node_modules/zod/v3/external.js
@@ -29121,7 +29134,7 @@ var PiSessionMapper = class {
 
 // extensions/happy-session-client.ts
 import { EventEmitter as EventEmitter3 } from "node:events";
-import { randomUUID } from "node:crypto";
+import { randomUUID as randomUUID2 } from "node:crypto";
 
 // ../../node_modules/axios/lib/helpers/bind.js
 function bind(fn, thisArg) {
@@ -38657,6 +38670,276 @@ function getSocketIoProxyAgent(targetUrl) {
   return getProxyAgent(targetUrl);
 }
 
+// extensions/attachments.ts
+import { randomUUID } from "node:crypto";
+import { mkdir, open } from "node:fs/promises";
+import { join as join4, posix } from "node:path";
+
+// vendor/logger.ts
+import { appendFileSync, mkdirSync } from "node:fs";
+import { homedir as homedir2 } from "node:os";
+import { join as join3 } from "node:path";
+function debugEnabled() {
+  const value2 = process.env.PI_HAPPY_DEBUG;
+  return value2 !== void 0 && value2 !== "" && value2 !== "0" && value2 !== "false";
+}
+var BEARER_PATTERN = /Bearer\s+[A-Za-z0-9._~+/=-]+/gi;
+function redact(text) {
+  return text.replace(BEARER_PATTERN, "Bearer [redacted]");
+}
+function describeError(error) {
+  if (error === void 0 || error === null) {
+    return String(error);
+  }
+  if (typeof error === "string") {
+    return redact(error);
+  }
+  if (typeof error === "object") {
+    const shaped = error;
+    const message = typeof shaped.message === "string" ? shaped.message : typeof shaped.code === "string" ? shaped.code : Object.prototype.toString.call(error);
+    const status = shaped.response?.status;
+    return redact(typeof status === "number" ? `${message} (status ${status})` : message);
+  }
+  return redact(String(error));
+}
+function sanitizeArg(arg) {
+  if (arg === null || arg === void 0 || typeof arg === "number" || typeof arg === "boolean") {
+    return arg;
+  }
+  if (typeof arg === "string") {
+    return redact(arg);
+  }
+  if (typeof arg === "object") {
+    const shaped = arg;
+    if (arg instanceof Error || shaped.isAxiosError || shaped.config || shaped.response || shaped.request) {
+      return describeError(arg);
+    }
+    try {
+      return JSON.parse(redact(JSON.stringify(arg)));
+    } catch {
+      return Object.prototype.toString.call(arg);
+    }
+  }
+  return redact(String(arg));
+}
+function resolveHappyHomeDir2() {
+  if (process.env.HAPPY_HOME_DIR) {
+    return process.env.HAPPY_HOME_DIR.replace(/^~/, homedir2());
+  }
+  return join3(homedir2(), ".happy");
+}
+function logFilePath(now) {
+  const dir = join3(resolveHappyHomeDir2(), "logs");
+  return { dir, file: join3(dir, `pi-happy-${now.toISOString().slice(0, 10)}.log`) };
+}
+function log(level, message, args) {
+  if (!debugEnabled()) {
+    return;
+  }
+  try {
+    const now = /* @__PURE__ */ new Date();
+    const safe = args.map((arg) => {
+      const value2 = sanitizeArg(arg);
+      return typeof value2 === "string" ? value2 : JSON.stringify(value2) ?? String(value2);
+    });
+    const line = [now.toISOString(), level.toUpperCase(), "[pi-happy]", redact(message), ...safe].join(" ");
+    const { dir, file } = logFilePath(now);
+    mkdirSync(dir, { recursive: true });
+    appendFileSync(file, `${line}
+`);
+  } catch {
+  }
+}
+function createLogger() {
+  return {
+    debug(message, ...args) {
+      log("debug", message, args);
+    },
+    info(message, ...args) {
+      log("info", message, args);
+    },
+    warn(message, ...args) {
+      log("warn", message, args);
+    },
+    error(message, ...args) {
+      log("error", message, args);
+    }
+  };
+}
+var logger = createLogger();
+
+// extensions/attachments.ts
+var MAX_ENCRYPTED_ATTACHMENT_BYTES = 10 * 1024 * 1024;
+var WORKSPACE_ATTACHMENTS_DIR = ".happy/attachments";
+var fileEventDataSchema = objectType({
+  id: stringType(),
+  time: numberType(),
+  role: literalType("user"),
+  ev: objectType({
+    t: literalType("file"),
+    ref: stringType().min(1),
+    name: stringType(),
+    size: numberType(),
+    mimeType: stringType().optional(),
+    image: objectType({
+      width: numberType(),
+      height: numberType(),
+      thumbhash: stringType().optional()
+    }).optional()
+  })
+});
+var wrappedFileMessageSchema = objectType({
+  role: literalType("session"),
+  content: objectType({
+    type: literalType("session"),
+    data: fileEventDataSchema
+  })
+});
+var directFileMessageSchema = objectType({
+  role: literalType("session"),
+  content: fileEventDataSchema
+});
+function parseInboundFileEvent(message) {
+  const wrapped = wrappedFileMessageSchema.safeParse(message);
+  if (wrapped.success) {
+    return wrapped.data.content.data.ev;
+  }
+  const direct = directFileMessageSchema.safeParse(message);
+  return direct.success ? direct.data.content.ev : null;
+}
+function detectInlineImageMime(data) {
+  if (data.length >= 8 && data[0] === 137 && data[1] === 80 && data[2] === 78 && data[3] === 71 && data[4] === 13 && data[5] === 10 && data[6] === 26 && data[7] === 10) {
+    return "image/png";
+  }
+  if (data.length >= 3 && data[0] === 255 && data[1] === 216 && data[2] === 255) {
+    return "image/jpeg";
+  }
+  if (data.length >= 6 && data[0] === 71 && data[1] === 73 && data[2] === 70 && data[3] === 56 && (data[4] === 55 || data[4] === 57) && data[5] === 97) {
+    return "image/gif";
+  }
+  if (data.length >= 12 && data[0] === 82 && data[1] === 73 && data[2] === 70 && data[3] === 70 && data[8] === 87 && data[9] === 69 && data[10] === 66 && data[11] === 80) {
+    return "image/webp";
+  }
+  return null;
+}
+function modelSupportsImages(model) {
+  if (!model || !Array.isArray(model.input)) {
+    return true;
+  }
+  return model.input.includes("image");
+}
+var WINDOWS_RESERVED = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i;
+var MAX_FILENAME_BYTES = 120;
+function sanitizeAttachmentFilename(name) {
+  const leaf = name.replaceAll("\\", "/").split("/").filter((part) => part.length > 0).at(-1) ?? "";
+  let clean = "";
+  for (const ch of leaf) {
+    const code = ch.codePointAt(0);
+    if (code <= 31 || code >= 127 && code <= 159 || code === 8232 || code === 8233) {
+      continue;
+    }
+    clean += '<>:"|?*'.includes(ch) ? "_" : ch;
+  }
+  clean = clean.replace(/^[.\s]+|[.\s]+$/g, "");
+  let bounded = "";
+  let bytes = 0;
+  for (const ch of clean) {
+    const size = Buffer.byteLength(ch, "utf8");
+    if (bytes + size > MAX_FILENAME_BYTES) {
+      break;
+    }
+    bounded += ch;
+    bytes += size;
+  }
+  bounded = bounded.replace(/^[.\s]+|[.\s]+$/g, "");
+  if (!bounded || bounded === "." || bounded === "..") {
+    return "attachment";
+  }
+  if (WINDOWS_RESERVED.test(bounded)) {
+    return `_${bounded}`;
+  }
+  return bounded;
+}
+function splitStemAndExt(safeName) {
+  const dot = safeName.lastIndexOf(".");
+  if (dot <= 0 || dot === safeName.length - 1) {
+    return { stem: safeName, ext: "" };
+  }
+  return { stem: safeName.slice(0, dot), ext: safeName.slice(dot) };
+}
+async function writeAttachmentToWorkspace(cwd, name, data) {
+  const dir = join4(cwd, ".happy", "attachments");
+  await mkdir(dir, { recursive: true });
+  const safe = sanitizeAttachmentFilename(name);
+  const { stem, ext } = splitStemAndExt(safe);
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    const candidate = attempt === 0 ? safe : attempt < 99 ? `${stem}-${attempt}${ext}` : `${stem}-${randomUUID().slice(0, 8)}${ext}`;
+    const fullPath = join4(dir, candidate);
+    try {
+      const handle = await open(fullPath, "wx", 384);
+      try {
+        await handle.writeFile(data);
+      } finally {
+        await handle.close();
+      }
+      return posix.join(WORKSPACE_ATTACHMENTS_DIR, candidate);
+    } catch (error) {
+      if (error?.code === "EEXIST") {
+        continue;
+      }
+      throw error;
+    }
+  }
+  throw new Error("Could not allocate attachment filename");
+}
+async function prepareInboundContent(rawText, outcomes, options) {
+  const failedNames = [];
+  const images = [];
+  const savedPaths = [];
+  const allowInlineImages = modelSupportsImages(options.model);
+  const save = options.writeFile ?? writeAttachmentToWorkspace;
+  for (const outcome of outcomes) {
+    if (!outcome.ok) {
+      failedNames.push(outcome.name);
+      continue;
+    }
+    const imageMime = allowInlineImages ? detectInlineImageMime(outcome.data) : null;
+    if (imageMime) {
+      images.push({
+        type: "image",
+        data: Buffer.from(outcome.data).toString("base64"),
+        mimeType: imageMime
+      });
+      continue;
+    }
+    try {
+      const relPath = await save(options.cwd, outcome.name, outcome.data);
+      savedPaths.push(relPath);
+    } catch (error) {
+      logger.debug("failed to save inbound attachment to workspace", describeError(error));
+      failedNames.push(outcome.name);
+    }
+  }
+  const trimmed = rawText.trim();
+  if (trimmed.length === 0 && images.length === 0 && savedPaths.length === 0) {
+    return { content: null, failedNames };
+  }
+  const fileLines = savedPaths.map((p) => `[Attached file saved to ${p}]`);
+  let text = trimmed;
+  if (fileLines.length > 0) {
+    text = text.length > 0 ? `${text}
+
+${fileLines.join("\n")}` : fileLines.join("\n");
+  }
+  if (images.length === 0) {
+    return { content: text, failedNames };
+  }
+  return {
+    content: [{ type: "text", text }, ...images],
+    failedNames
+  };
+}
+
 // extensions/offline-stub.ts
 import { EventEmitter as EventEmitter2 } from "node:events";
 var OfflineHappySessionStub = class extends EventEmitter2 {
@@ -38781,99 +39064,6 @@ var OfflineHappySessionStub = class extends EventEmitter2 {
 function createOfflineSessionStub(sessionTag, metadata, agentState = null) {
   return new OfflineHappySessionStub(sessionTag, metadata, agentState);
 }
-
-// vendor/logger.ts
-import { appendFileSync, mkdirSync } from "node:fs";
-import { homedir as homedir2 } from "node:os";
-import { join as join3 } from "node:path";
-function debugEnabled() {
-  const value2 = process.env.PI_HAPPY_DEBUG;
-  return value2 !== void 0 && value2 !== "" && value2 !== "0" && value2 !== "false";
-}
-var BEARER_PATTERN = /Bearer\s+[A-Za-z0-9._~+/=-]+/gi;
-function redact(text) {
-  return text.replace(BEARER_PATTERN, "Bearer [redacted]");
-}
-function describeError(error) {
-  if (error === void 0 || error === null) {
-    return String(error);
-  }
-  if (typeof error === "string") {
-    return redact(error);
-  }
-  if (typeof error === "object") {
-    const shaped = error;
-    const message = typeof shaped.message === "string" ? shaped.message : typeof shaped.code === "string" ? shaped.code : Object.prototype.toString.call(error);
-    const status = shaped.response?.status;
-    return redact(typeof status === "number" ? `${message} (status ${status})` : message);
-  }
-  return redact(String(error));
-}
-function sanitizeArg(arg) {
-  if (arg === null || arg === void 0 || typeof arg === "number" || typeof arg === "boolean") {
-    return arg;
-  }
-  if (typeof arg === "string") {
-    return redact(arg);
-  }
-  if (typeof arg === "object") {
-    const shaped = arg;
-    if (arg instanceof Error || shaped.isAxiosError || shaped.config || shaped.response || shaped.request) {
-      return describeError(arg);
-    }
-    try {
-      return JSON.parse(redact(JSON.stringify(arg)));
-    } catch {
-      return Object.prototype.toString.call(arg);
-    }
-  }
-  return redact(String(arg));
-}
-function resolveHappyHomeDir2() {
-  if (process.env.HAPPY_HOME_DIR) {
-    return process.env.HAPPY_HOME_DIR.replace(/^~/, homedir2());
-  }
-  return join3(homedir2(), ".happy");
-}
-function logFilePath(now) {
-  const dir = join3(resolveHappyHomeDir2(), "logs");
-  return { dir, file: join3(dir, `pi-happy-${now.toISOString().slice(0, 10)}.log`) };
-}
-function log(level, message, args) {
-  if (!debugEnabled()) {
-    return;
-  }
-  try {
-    const now = /* @__PURE__ */ new Date();
-    const safe = args.map((arg) => {
-      const value2 = sanitizeArg(arg);
-      return typeof value2 === "string" ? value2 : JSON.stringify(value2) ?? String(value2);
-    });
-    const line = [now.toISOString(), level.toUpperCase(), "[pi-happy]", redact(message), ...safe].join(" ");
-    const { dir, file } = logFilePath(now);
-    mkdirSync(dir, { recursive: true });
-    appendFileSync(file, `${line}
-`);
-  } catch {
-  }
-}
-function createLogger() {
-  return {
-    debug(message, ...args) {
-      log("debug", message, args);
-    },
-    info(message, ...args) {
-      log("info", message, args);
-    },
-    warn(message, ...args) {
-      log("warn", message, args);
-    },
-    error(message, ...args) {
-      log("error", message, args);
-    }
-  };
-}
-var logger = createLogger();
 
 // extensions/transcribe.ts
 var ALLOWED_MIME_TYPES = ["audio/mp4", "audio/m4a", "audio/aac", "audio/ogg", "audio/wav"];
@@ -39032,7 +39222,7 @@ var AsyncLock = class {
 import { createHash as createHash2 } from "node:crypto";
 import { exec, execFile, spawn } from "node:child_process";
 import { readFile as readFile2, readdir, stat, writeFile } from "node:fs/promises";
-import { join as join4 } from "node:path";
+import { join as join5 } from "node:path";
 import { promisify } from "node:util";
 
 // vendor/path-security.ts
@@ -39241,7 +39431,7 @@ function registerCommonHandlers(rpcHandlerManager, workingDirectory) {
       const directoryPath = validation.resolvedPath;
       const entries = await readdir(directoryPath, { withFileTypes: true });
       const directoryEntries = await Promise.all(entries.map(async (entry) => {
-        const fullPath = join4(directoryPath, entry.name);
+        const fullPath = join5(directoryPath, entry.name);
         let type = "other";
         if (entry.isDirectory()) {
           type = "directory";
@@ -39296,10 +39486,10 @@ function registerCommonHandlers(rpcHandlerManager, workingDirectory) {
           const children = [];
           await Promise.all(entries.map(async (entry) => {
             if (entry.isSymbolicLink()) {
-              logger.debug(`Skipping symlink: ${join4(path, entry.name)}`);
+              logger.debug(`Skipping symlink: ${join5(path, entry.name)}`);
               return;
             }
-            const childPath = join4(path, entry.name);
+            const childPath = join5(path, entry.name);
             const childNode = await buildTree(childPath, entry.name, currentDepth + 1);
             if (childNode) {
               children.push(childNode);
@@ -39685,12 +39875,14 @@ var HappySessionClient = class _HappySessionClient extends EventEmitter3 {
   rpcHandlerManager;
   encryptionKey;
   encryptionVariant;
+  blobKey = null;
   sendSync;
   receiveSync;
   metadataLock = new AsyncLock();
   agentStateLock = new AsyncLock();
   pendingMessages = [];
   pendingMessageCallback = null;
+  pendingAttachmentDownloads = [];
   pendingOutbox = [];
   lastSeq = 0;
   connectionState = "disconnected" /* Disconnected */;
@@ -39905,7 +40097,12 @@ var HappySessionClient = class _HappySessionClient extends EventEmitter3 {
   onUserMessage(callback) {
     this.pendingMessageCallback = callback;
     while (this.pendingMessages.length > 0) {
-      callback(this.pendingMessages.shift());
+      const next = this.pendingMessages.shift();
+      if (next.attachments) {
+        callback(next.message, next.attachments);
+      } else {
+        callback(next.message);
+      }
     }
   }
   sendSessionProtocolMessage(envelope) {
@@ -40120,14 +40317,75 @@ var HappySessionClient = class _HappySessionClient extends EventEmitter3 {
   routeIncomingMessage(message) {
     const userResult = UserMessageSchema.safeParse(message);
     if (userResult.success) {
+      const attachments = this.pendingAttachmentDownloads.length > 0 ? this.pendingAttachmentDownloads.splice(0) : void 0;
       if (this.pendingMessageCallback) {
-        this.pendingMessageCallback(userResult.data);
+        if (attachments) {
+          this.pendingMessageCallback(userResult.data, attachments);
+        } else {
+          this.pendingMessageCallback(userResult.data);
+        }
       } else {
-        this.pendingMessages.push(userResult.data);
+        this.pendingMessages.push({ message: userResult.data, attachments });
       }
       return;
     }
+    const fileEvent = parseInboundFileEvent(message);
+    if (fileEvent) {
+      this.pendingAttachmentDownloads.push(this.startAttachmentDownload(fileEvent));
+      return;
+    }
     this.emit("message", message);
+  }
+  getBlobKey() {
+    if (!this.blobKey) {
+      this.blobKey = deriveBlobKey(this.encryptionKey, this.encryptionVariant);
+    }
+    return this.blobKey;
+  }
+  isSameOriginAsServer(urlText) {
+    try {
+      return new URL(urlText).origin === new URL(this.serverUrl).origin;
+    } catch {
+      return false;
+    }
+  }
+  async downloadAndDecryptAttachment(ref) {
+    const requestRes = await axios_default.post(
+      `${this.serverUrl}/v1/sessions/${encodeURIComponent(this.sessionId)}/attachments/request-download`,
+      { ref },
+      {
+        headers: this.authHeaders(),
+        timeout: 3e4
+      }
+    );
+    const downloadUrl = requestRes.data?.downloadUrl;
+    if (typeof downloadUrl !== "string" || downloadUrl.length === 0) {
+      throw new Error("request-download returned no downloadUrl");
+    }
+    const headers = this.isSameOriginAsServer(downloadUrl) ? { Authorization: `Bearer ${this.credentials.token}` } : {};
+    const response = await axios_default.get(downloadUrl, {
+      headers,
+      responseType: "arraybuffer",
+      timeout: 6e4,
+      maxRedirects: 5,
+      maxContentLength: MAX_ENCRYPTED_ATTACHMENT_BYTES
+    });
+    return decryptBlob(new Uint8Array(response.data), this.getBlobKey());
+  }
+  startAttachmentDownload(ev) {
+    return (async () => {
+      try {
+        const decrypted = await this.downloadAndDecryptAttachment(ev.ref);
+        if (!decrypted) {
+          logger.debug("[HappySessionClient] failed to decrypt attachment");
+          return { ok: false, name: ev.name };
+        }
+        return { ok: true, name: ev.name, data: decrypted, mimeType: ev.mimeType };
+      } catch (error) {
+        logger.debug("[HappySessionClient] failed to download attachment", describeError(error));
+        return { ok: false, name: ev.name };
+      }
+    })();
   }
   async fetchMessages() {
     let afterSeq = this.lastSeq;
@@ -40196,7 +40454,7 @@ var HappySessionClient = class _HappySessionClient extends EventEmitter3 {
     const encrypted = encodeBase64(encrypt(this.encryptionKey, this.encryptionVariant, content));
     this.pendingOutbox.push({
       content: encrypted,
-      localId: randomUUID()
+      localId: randomUUID2()
     });
     if (invalidate) {
       this.sendSync.invalidate();
@@ -40446,18 +40704,58 @@ function applyRequestedEffort(message, pi, ctx, warned) {
     warnOnce(ctx, warned, `effort:${effort}`, `\u{1F4F1} Happy: could not set thinking level ${effort}; keeping the current level`);
   }
 }
-function deliver(text, message, pi, ctx, warned) {
+function deliver(content, message, pi, ctx, warned) {
   applyRequestedEffort(message, pi, ctx, warned);
   if (ctx.isIdle()) {
-    pi.sendUserMessage(text);
+    pi.sendUserMessage(content);
   } else {
-    pi.sendUserMessage(text, { deliverAs: "steer" });
+    pi.sendUserMessage(content, { deliverAs: "steer" });
   }
   if (ctx.hasUI) {
     ctx.ui.notify?.("\u{1F4F1} Message from Happy", "info");
   }
 }
-function bridgeInboundUserMessage(message, pi, ctx, warned = /* @__PURE__ */ new Set(), refresh) {
+function notifyFailedAttachments(ctx, names) {
+  if (!ctx.hasUI || names.length === 0) {
+    return;
+  }
+  const shown = names.slice(0, 3).map(printable).join(", ");
+  const suffix = names.length > 3 ? ` (+${names.length - 3} more)` : "";
+  try {
+    ctx.ui.notify?.(`\u{1F4F1} Happy: failed to receive attachment${names.length === 1 ? "" : "s"}: ${shown}${suffix}`, "warning");
+  } catch (error) {
+    logger.debug("failed to show attachment warning", describeError(error));
+  }
+}
+function safeModel(ctx) {
+  try {
+    return ctx.model;
+  } catch {
+    return void 0;
+  }
+}
+async function deliverWithAttachments(rawText, attachments, message, pi, ctx, warned, refresh) {
+  const outcomes = await Promise.all(attachments);
+  await applyRequestedModel(message, pi, ctx, warned);
+  const live = refresh ? refresh() : { pi, ctx };
+  const prepared = await prepareInboundContent(rawText, outcomes, {
+    cwd: live.ctx.cwd ?? process.cwd(),
+    model: safeModel(live.ctx)
+  });
+  const target = refresh ? refresh() : live;
+  notifyFailedAttachments(target.ctx, prepared.failedNames);
+  if (prepared.content === null) {
+    return;
+  }
+  deliver(prepared.content, message, target.pi, target.ctx, warned);
+}
+function bridgeInboundUserMessage(message, pi, ctx, warned = /* @__PURE__ */ new Set(), refresh, attachments) {
+  if (message.role !== "user" || message.content.type !== "text") {
+    return;
+  }
+  if (attachments && attachments.length > 0) {
+    return deliverWithAttachments(message.content.text, attachments, message, pi, ctx, warned, refresh);
+  }
   const text = extractInboundUserText(message);
   if (!text) {
     return;
@@ -40503,30 +40801,30 @@ function createInboundHandler(live, options = {}) {
     }
     return { pi: live.getPi(), ctx: live.getCtx() };
   };
-  const report = (error, message) => {
+  const report = (error, message, attachments) => {
     if (error instanceof NoLivePiError && options.onDeferred) {
-      options.onDeferred(message);
+      options.onDeferred(message, attachments);
       return;
     }
     options.onError?.(error);
   };
-  return (message) => {
+  return (message, attachments) => {
     if (options.onDeferred && !live.isLive()) {
-      options.onDeferred(message);
+      options.onDeferred(message, attachments);
       return;
     }
     try {
-      const pending = bridgeInboundUserMessage(message, live.getPi(), live.getCtx(), warned, refresh);
+      const pending = bridgeInboundUserMessage(message, live.getPi(), live.getCtx(), warned, refresh, attachments);
       if (!pending) {
         options.onSuccess?.();
         return;
       }
       return pending.then(
         () => options.onSuccess?.(),
-        (error) => report(error, message)
+        (error) => report(error, message, attachments)
       );
     } catch (error) {
-      report(error, message);
+      report(error, message, attachments);
     }
     return void 0;
   };
@@ -40534,7 +40832,7 @@ function createInboundHandler(live, options = {}) {
 function registerInboundMessageBridge(client, live, options = {}) {
   const handle = createInboundHandler(live, options);
   const serializer = options.serializer ?? createInboundSerializer();
-  client.onUserMessage((message) => serializer.run(() => handle(message)));
+  client.onUserMessage((message, attachments) => serializer.run(() => handle(message, attachments)));
 }
 
 // extensions/metadata-sync.ts
@@ -41094,7 +41392,7 @@ function handleStatusCommand(uiManager, config2, settings, authenticated, ctx, d
 }
 
 // extensions/commands/connect.ts
-import { randomUUID as randomUUID2 } from "node:crypto";
+import { randomUUID as randomUUID3 } from "node:crypto";
 async function handleDisconnectCommand(deps, ctx) {
   const client = deps.getClient();
   if (!client) {
@@ -41162,7 +41460,7 @@ async function handleConnectCommand(deps, ctx) {
           }
         }
       },
-      randomUUID2(),
+      randomUUID3(),
       metadata,
       buildInitialAgentState()
     );
@@ -41176,7 +41474,7 @@ async function handleConnectCommand(deps, ctx) {
         deps.uiManager.recordReceived();
         deps.uiManager.notifyMobileMessage();
       },
-      onDeferred: (message) => deps.deferInboundMessage(message),
+      onDeferred: (message, attachments) => deps.deferInboundMessage(message, attachments),
       serializer: deps.inboundSerializer
     });
     try {
@@ -41335,8 +41633,8 @@ async function maybeNotifyDaemon(runtime, daemonStateFile) {
   }
 }
 var MAX_PENDING_INBOUND = 50;
-function deferInboundMessage(runtime, message) {
-  runtime.pendingInbound.push(message);
+function deferInboundMessage(runtime, message, attachments) {
+  runtime.pendingInbound.push({ message, attachments });
   if (runtime.pendingInbound.length > MAX_PENDING_INBOUND) {
     runtime.pendingInbound.shift();
   }
@@ -41351,11 +41649,12 @@ function drainPendingInbound(runtime) {
       runtime.uiManager?.recordReceived();
     },
     onError: (error) => recordFailure(runtime, "client.userMessage", error),
-    onDeferred: (message) => deferInboundMessage(runtime, message),
+    onDeferred: (message, attachments) => deferInboundMessage(runtime, message, attachments),
     warned: runtime.inboundWarnings
   });
-  for (const message of runtime.pendingInbound.splice(0)) {
-    runtime.inboundSerializer.run(() => handle(message));
+  for (const entry of runtime.pendingInbound.splice(0)) {
+    const item = "message" in entry ? entry : { message: entry };
+    runtime.inboundSerializer.run(() => handle(item.message, item.attachments));
   }
 }
 async function shutdownActiveSession(runtime, ctx) {
@@ -41423,7 +41722,7 @@ async function connectNewSession(pi, runtime, ctx) {
         await maybeNotifyDaemon(runtime, config2.daemonStateFile);
       }
     },
-    randomUUID3(),
+    randomUUID4(),
     metadata,
     buildInitialAgentState()
   );
@@ -41446,7 +41745,7 @@ async function connectNewSession(pi, runtime, ctx) {
     onError: (error) => {
       recordFailure(runtime, "client.userMessage", error);
     },
-    onDeferred: (message) => deferInboundMessage(runtime, message),
+    onDeferred: (message, attachments) => deferInboundMessage(runtime, message, attachments),
     warned: runtime.inboundWarnings,
     serializer: runtime.inboundSerializer
   });
@@ -41463,7 +41762,10 @@ async function keepSessionAcrossReload(pi, runtime, ctx) {
   const client = runtime.client;
   runtime.uiManager?.rebind(ctx.hasUI, ctx.ui);
   const patch = collectMetadataPatch(pi, ctx);
-  await client.updateMetadata((metadata) => applyMetadataPatch(metadata, patch), { budgetMs: RELOAD_METADATA_BUDGET_MS });
+  await client.updateMetadata(
+    (metadata) => ({ ...applyMetadataPatch(metadata, patch), version: package_default.version }),
+    { budgetMs: RELOAD_METADATA_BUDGET_MS }
+  );
 }
 function bindUiManager(runtime, ctx) {
   if (!runtime.uiManager) {
@@ -41516,7 +41818,7 @@ function piHappyExtension(pi) {
       live,
       uiManager: runtime.uiManager,
       shutdownActiveSession: () => shutdownActiveSession(runtime, ctx),
-      deferInboundMessage: (message) => deferInboundMessage(runtime, message),
+      deferInboundMessage: (message, attachments) => deferInboundMessage(runtime, message, attachments),
       inboundSerializer: runtime.inboundSerializer,
       startedByDaemon: () => runtime.startedByDaemon === true,
       getClient: () => runtime.client,
