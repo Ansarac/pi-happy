@@ -1,0 +1,25 @@
+{
+  "name": "pi-happy",
+  "version": "0.2.0",
+  "description": "Pi extension package for syncing pi sessions with Happy",
+  "type": "module",
+  "license": "MIT",
+  "keywords": [
+    "pi-package"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Ansarac/pi-happy.git"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "pi": {
+    "extensions": [
+      "./index.js"
+    ]
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": "*"
+  }
+}
