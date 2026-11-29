@@ -19100,7 +19100,7 @@ import { randomUUID as randomUUID3 } from "node:crypto";
 // package.json
 var package_default = {
   name: "pi-happy",
-  version: "0.2.0",
+  version: "0.3.0",
   private: true,
   description: "Pi extension package for syncing pi sessions with Happy",
   type: "module",
@@ -38782,40 +38782,6 @@ function createOfflineSessionStub(sessionTag, metadata, agentState = null) {
   return new OfflineHappySessionStub(sessionTag, metadata, agentState);
 }
 
-// vendor/async-lock.ts
-var AsyncLock = class {
-  permits = 1;
-  promiseResolverQueue = [];
-  async inLock(func) {
-    try {
-      await this.lock();
-      return await func();
-    } finally {
-      this.unlock();
-    }
-  }
-  async lock() {
-    if (this.permits > 0) {
-      this.permits -= 1;
-      return;
-    }
-    await new Promise((resolve2) => this.promiseResolverQueue.push(resolve2));
-  }
-  unlock() {
-    this.permits += 1;
-    if (this.permits > 1 && this.promiseResolverQueue.length > 0) {
-      throw new Error("this.permits should never be > 0 when there is someone waiting.");
-    }
-    if (this.permits === 1 && this.promiseResolverQueue.length > 0) {
-      this.permits -= 1;
-      const nextResolver = this.promiseResolverQueue.shift();
-      if (nextResolver) {
-        setTimeout(() => nextResolver(true), 0);
-      }
-    }
-  }
-};
-
 // vendor/logger.ts
 import { appendFileSync, mkdirSync } from "node:fs";
 import { homedir as homedir2 } from "node:os";
@@ -38908,6 +38874,159 @@ function createLogger() {
   };
 }
 var logger = createLogger();
+
+// extensions/transcribe.ts
+var ALLOWED_MIME_TYPES = ["audio/mp4", "audio/m4a", "audio/aac", "audio/ogg", "audio/wav"];
+var MAX_AUDIO_BYTES = 3 * 1024 * 1024;
+var BUDGET_MS = 27e3;
+var MIN_FALLBACK_MS = 8e3;
+var DEFAULT_BASE = "https://dbc-b40437c6-87d6.cloud.databricks.com/ai-gateway/gemini";
+var DEFAULT_MODEL = "model_service.models.1adp-gemini-4-carbon";
+var DEFAULT_FALLBACK = "model_service.models.1adp-gemini-4-hydrogen";
+var ERROR_BODY_LIMIT = 200;
+var PROMPT = "Transcribe the speech verbatim. Return only the transcript, no commentary; return nothing if there is no speech. The speaker may mix Chinese and English; keep each word in the language spoken. Write code identifiers, file names and technical terms as they would be typed (e.g. main.c, UART).";
+var BASE64_PATTERN = /^[A-Za-z0-9+/]*={0,2}$/;
+function validate(request) {
+  if (typeof request !== "object" || request === null) {
+    return "Invalid request";
+  }
+  const { audio, mimeType } = request;
+  if (typeof audio !== "string" || audio.length === 0) {
+    return "No audio in the request";
+  }
+  if (typeof mimeType !== "string" || !ALLOWED_MIME_TYPES.includes(mimeType)) {
+    return "Unsupported audio type";
+  }
+  if (audio.length % 4 !== 0 || !BASE64_PATTERN.test(audio)) {
+    return "Audio is not valid base64";
+  }
+  const padding = audio.endsWith("==") ? 2 : audio.endsWith("=") ? 1 : 0;
+  const decodedBytes = audio.length / 4 * 3 - padding;
+  if (decodedBytes > MAX_AUDIO_BYTES) {
+    return "Audio is larger than 3 MB";
+  }
+  return { audio, mimeType };
+}
+var shortModel = (model) => model.replace(/^.*\.(1adp-)?/, "");
+var clip = (text) => text.slice(0, ERROR_BODY_LIMIT);
+async function geminiTranscribe(model, audio, mimeType, token, timeoutMs) {
+  const base = (process.env.DATABRICKS_GEMINI_BASE ?? DEFAULT_BASE).replace(/\/+$/, "");
+  const thinking = process.env.DATABRICKS_STT_THINKING ?? "low";
+  let response;
+  try {
+    response = await axios_default.post(
+      `${base}/v1beta/models/${model}:generateContent`,
+      {
+        ...thinking ? { generationConfig: { thinkingConfig: { thinkingLevel: thinking } } } : {},
+        contents: [
+          {
+            role: "user",
+            parts: [{ text: PROMPT }, { inlineData: { mimeType, data: audio } }]
+          }
+        ]
+      },
+      {
+        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+        timeout: timeoutMs,
+        maxBodyLength: Infinity,
+        maxContentLength: Infinity,
+        responseType: "text",
+        transformResponse: [(body2) => body2],
+        validateStatus: () => true
+      }
+    );
+  } catch (error) {
+    throw new Error(clip(describeError(error).split(token).join("[redacted]")));
+  }
+  const body = typeof response.data === "string" ? response.data : JSON.stringify(response.data ?? "");
+  if (response.status < 200 || response.status >= 300) {
+    throw new Error(clip(`HTTP ${response.status}: ${body.slice(0, ERROR_BODY_LIMIT)}`));
+  }
+  let data;
+  try {
+    data = JSON.parse(body);
+  } catch {
+    throw new Error("Unreadable response from Gemini");
+  }
+  const block = data?.promptFeedback?.blockReason;
+  if (block) {
+    throw new Error(`blocked (${String(block).slice(0, 40)})`);
+  }
+  const parts2 = data?.candidates?.[0]?.content?.parts ?? [];
+  return parts2.filter((part) => typeof part?.text === "string" && !part.thought).map((part) => part.text).join("").trim();
+}
+async function transcribe(request) {
+  try {
+    const valid = validate(request);
+    if (typeof valid === "string") {
+      return { success: false, error: valid };
+    }
+    const token = process.env.DATABRICKS_TOKEN;
+    if (!token) {
+      return { success: false, error: "DATABRICKS_TOKEN is not set on the computer" };
+    }
+    const model = process.env.DATABRICKS_STT_MODEL ?? DEFAULT_MODEL;
+    const fallback = process.env.DATABRICKS_STT_FALLBACK_MODEL ?? DEFAULT_FALLBACK;
+    const deadline = Date.now() + BUDGET_MS;
+    try {
+      const text = await geminiTranscribe(model, valid.audio, valid.mimeType, token, BUDGET_MS);
+      return { success: true, text, model };
+    } catch (first) {
+      const firstMessage = first.message;
+      logger.debug(`[transcribe] ${shortModel(model)} failed: ${firstMessage}`);
+      const left = deadline - Date.now();
+      if (!fallback || fallback === model || left < MIN_FALLBACK_MS) {
+        return { success: false, error: `${shortModel(model)} failed: ${firstMessage}` };
+      }
+      const note = `${shortModel(model)} failed: ${firstMessage}`;
+      try {
+        const text = await geminiTranscribe(fallback, valid.audio, valid.mimeType, token, left);
+        return { success: true, text, model: fallback, note };
+      } catch (second) {
+        const secondMessage = second.message;
+        logger.debug(`[transcribe] ${shortModel(fallback)} failed: ${secondMessage}`);
+        return { success: false, error: `${note}; ${shortModel(fallback)} failed: ${secondMessage}` };
+      }
+    }
+  } catch (error) {
+    logger.debug("[transcribe] unexpected failure", describeError(error));
+    return { success: false, error: "Transcription failed" };
+  }
+}
+
+// vendor/async-lock.ts
+var AsyncLock = class {
+  permits = 1;
+  promiseResolverQueue = [];
+  async inLock(func) {
+    try {
+      await this.lock();
+      return await func();
+    } finally {
+      this.unlock();
+    }
+  }
+  async lock() {
+    if (this.permits > 0) {
+      this.permits -= 1;
+      return;
+    }
+    await new Promise((resolve2) => this.promiseResolverQueue.push(resolve2));
+  }
+  unlock() {
+    this.permits += 1;
+    if (this.permits > 1 && this.promiseResolverQueue.length > 0) {
+      throw new Error("this.permits should never be > 0 when there is someone waiting.");
+    }
+    if (this.permits === 1 && this.promiseResolverQueue.length > 0) {
+      this.permits -= 1;
+      const nextResolver = this.promiseResolverQueue.shift();
+      if (nextResolver) {
+        setTimeout(() => nextResolver(true), 0);
+      }
+    }
+  }
+};
 
 // vendor/register-common-handlers.ts
 import { createHash as createHash2 } from "node:crypto";
@@ -39604,6 +39723,13 @@ var HappySessionClient = class _HappySessionClient extends EventEmitter3 {
     this.rpcHandlerManager.registerHandler("abort", async () => {
       await options.onAbort?.();
       return { success: true };
+    });
+    this.rpcHandlerManager.registerHandler("transcribe", async (request) => {
+      try {
+        return await transcribe(request);
+      } catch {
+        return { success: false, error: "Transcription failed" };
+      }
     });
     this.socket = lookup(this.serverUrl, {
       auth: {
